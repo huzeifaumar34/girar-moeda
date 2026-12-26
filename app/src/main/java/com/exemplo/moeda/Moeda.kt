@@ -8,6 +8,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
+import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import kotlin.math.*
 
 private val Claro = Color(0xFFFFF0B3)
@@ -17,7 +20,9 @@ private val Sombra = Color(0xFF6B4703)
 
 /** angulo em graus: múltiplos pares de 180 mostram cara, ímpares mostram coroa */
 @Composable
-fun Moeda(angulo: Float, modifier: Modifier = Modifier) {
+fun Moeda(angulo: Float, tipo: Tipo, modifier: Modifier = Modifier, eixo: Float = 0f) {
+    val frente = tipo.cara?.let { ImageBitmap.imageResource(it) }
+    val verso = tipo.coroa?.let { ImageBitmap.imageResource(it) }
     Canvas(modifier) {
         val r = size.minDimension * 0.44f
         val rad = Math.toRadians(angulo.toDouble())
@@ -26,29 +31,42 @@ fun Moeda(angulo: Float, modifier: Modifier = Modifier) {
         val achatar = max(abs(c), 0.03f)
         val espessura = r * 0.14f * s
 
-        // Borda: discos empilhados, com listras para parecer serrilhada
+        // Borda serrilhada, inclinada conforme o eixo do giro
         for (i in 0..24) {
-            translate(top = espessura * (i / 24f - 0.5f)) {
-                scale(1f, achatar, center) {
-                    drawCircle(if (i % 4 < 2) Escuro else Sombra, r, center)
-                }
+            val d = espessura * (i / 24f - 0.5f)
+            inclinar(eixo, achatar, d) {
+                drawCircle(if (i % 4 < 2) tipo.borda else tipo.sombra, r, center)
             }
         }
-        translate(top = if (c >= 0) -espessura / 2 else espessura / 2) {
-            scale(1f, achatar, center) {
-                face(r, c >= 0)
-                // Reflexo que atravessa a moeda conforme ela gira
-                val x = center.x + s * r * 1.6f
-                drawCircle(
-                    Brush.linearGradient(
-                        listOf(Color.Transparent, Color.White.copy(alpha = 0.4f), Color.Transparent),
-                        start = Offset(x - r * 0.5f, center.y - r * 0.3f),
-                        end = Offset(x + r * 0.5f, center.y + r * 0.3f)
-                    ), r, center
-                )
-            }
+        inclinar(eixo, achatar, if (c >= 0) -espessura / 2 else espessura / 2) {
+            val img = if (c >= 0) frente else verso
+            if (img == null) face(r, c >= 0)
+            else drawImage(
+                img,
+                dstOffset = IntOffset((center.x - r).toInt(), (center.y - r).toInt()),
+                dstSize = IntSize((2 * r).toInt(), (2 * r).toInt()),
+                filterQuality = FilterQuality.High
+            )
+            val x = center.x + s * r * 1.6f
+            drawCircle(
+                Brush.linearGradient(
+                    listOf(Color.Transparent, Color.White.copy(alpha = 0.35f), Color.Transparent),
+                    start = Offset(x - r * 0.5f, center.y - r * 0.3f),
+                    end = Offset(x + r * 0.5f, center.y + r * 0.3f)
+                ), r, center
+            )
         }
     }
+}
+
+// Achata a moeda numa direção qualquer sem girar o desenho da face
+private fun DrawScope.inclinar(eixo: Float, k: Float, d: Float, bloco: DrawScope.() -> Unit) {
+    withTransform({
+        rotate(eixo, center)
+        translate(0f, d)
+        scale(1f, k, center)
+        rotate(-eixo, center)
+    }, bloco)
 }
 
 private fun DrawScope.ponto(graus: Float, raio: Float): Offset {

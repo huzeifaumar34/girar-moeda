@@ -1,6 +1,18 @@
 package com.exemplo.moeda
 
 import android.media.*
+import android.content.Context
+import android.hardware.*
+import android.os.SystemClock
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
@@ -60,81 +72,118 @@ private fun criarTim(): AudioTrack {
 
 @Composable
 private fun Tela() {
+    var escolha by rememberSaveable { mutableIntStateOf(0) }
     var angulo by rememberSaveable { mutableFloatStateOf(0f) }
-    var caras by rememberSaveable { mutableIntStateOf(0) }
-    var coroas by rememberSaveable { mutableIntStateOf(0) }
-    var resultado by rememberSaveable { mutableStateOf("Toque em Girar") }
+    var resultado by rememberSaveable { mutableStateOf("Toque na moeda") }
     var girando by remember { mutableStateOf(false) }
-    var altura by remember { mutableFloatStateOf(0f) }
+    var quadro by remember { mutableStateOf(Quadro(0f)) }
+    var ultima by remember { mutableIntStateOf(-1) }
+    val tipo = Tipo.entries[escolha]
     val escopo = rememberCoroutineScope()
     val view = LocalView.current
+    val contexto = LocalContext.current
     val tim = remember { criarTim() }
     DisposableEffect(Unit) { onDispose { tim.release() } }
-
-    fun tocar() {
-        tim.stop(); tim.reloadStaticData(); tim.play()
-        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-    }
 
     fun girar() {
         if (girando) return
         girando = true
-        resultado = "Girando…"
+        resultado = "…"
         escopo.launch {
             val cara = Random.nextBoolean()
             val inicio = (angulo / 180f).roundToInt()
             var fim = inicio + 12
             if ((fim % 2 == 0) != cara) fim++
-            val de = inicio * 180f
-            val ate = fim * 180f
-            var bateu = false
-            animate(0f, 1f, animationSpec = tween(2300, easing = LinearEasing)) { p, _ ->
-                if (p < 0.8f) {
-                    val u = p / 0.8f
-                    altura = 4 * u * (1 - u)
-                    angulo = de + (ate - de) * (1 - (1 - u).pow(1.6f))
-                } else {
-                    if (!bateu) { bateu = true; tocar() }
-                    val v = (p - 0.8f) / 0.2f
-                    altura = 0.09f * sin(PI.toFloat() * v)
-                    angulo = ate + 14f * sin(3 * PI.toFloat() * v) * (1 - v)
+            val anim = Animacao.entries.indices.filter { it != ultima }.random()
+            ultima = anim
+            val a = Animacao.entries[anim]
+            var batidas = 0
+            animate(0f, 1f, animationSpec = tween(a.duracao, easing = LinearEasing)) { p, _ ->
+                quadro = a.quadro(p, inicio * 180f, fim * 180f)
+                angulo = quadro.angulo
+                if (batidas < a.batidas.size && p >= a.batidas[batidas]) {
+                    batidas++
+                    tim.stop(); tim.reloadStaticData(); tim.play()
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 }
             }
             angulo = (fim % 2) * 180f
-            altura = 0f
-            if (cara) { caras++; resultado = "Cara" } else { coroas++; resultado = "Coroa" }
+            quadro = Quadro(angulo)
+            resultado = if (cara) "Cara" else "Coroa"
             girando = false
         }
     }
 
+    // Sacudir o celular também gira
+    val aoSacudir by rememberUpdatedState(::girar)
+    DisposableEffect(Unit) {
+        val sensores = contexto.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        var ultimoToque = 0L
+        val ouvinte = object : SensorEventListener {
+            override fun onSensorChanged(e: SensorEvent) {
+                val (x, y, z) = e.values
+                val agora = SystemClock.elapsedRealtime()
+                if (sqrt(x * x + y * y + z * z) > 24f && agora - ultimoToque > 1000) {
+                    ultimoToque = agora
+                    aoSacudir()
+                }
+            }
+            override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+        }
+        sensores.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+            sensores.registerListener(ouvinte, it, SensorManager.SENSOR_DELAY_GAME)
+        }
+        onDispose { sensores.unregisterListener(ouvinte) }
+    }
+
+    val centro by animateColorAsState(tipo.fundo, label = "fundo")
     Column(
         Modifier.fillMaxSize()
-            .background(Brush.radialGradient(listOf(Color(0xFF1C4C4C), Color(0xFF071718))))
+            .background(Brush.radialGradient(listOf(centro, Color(0xFF050608))))
             .safeDrawingPadding().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text("Cara $caras     Coroa $coroas", color = Color(0xFFB9D3CF), fontSize = 18.sp)
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
-            val lado = minOf(maxWidth * 0.8f, maxHeight * 0.6f)
-            val subida = maxHeight - lado
-            Canvas(Modifier.size(lado, 24.dp)) {
-                val w = size.width * 0.75f * (1 - 0.5f * altura)
+        BoxWithConstraints(
+            Modifier.weight(1f).fillMaxWidth()
+                .pointerInput(Unit) { detectVerticalDragGestures { _, dy -> if (dy < -12f) aoSacudir() } },
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            val lado = minOf(maxWidth * 0.85f, maxHeight * 0.65f)
+            val repouso = (maxHeight - lado) / 2
+            Canvas(Modifier.padding(bottom = (repouso - 20.dp).coerceAtLeast(0.dp)).size(lado, 24.dp)) {
+                val w = size.width * 0.75f * (1 - 0.5f * quadro.altura)
                 drawOval(
-                    Color.Black.copy(alpha = 0.45f * (1 - 0.7f * altura)),
+                    Color.Black.copy(alpha = 0.5f * (1 - 0.7f * quadro.altura)),
                     Offset((size.width - w) / 2, 0f), Size(w, size.height)
                 )
             }
             Moeda(
-                angulo,
-                Modifier.padding(bottom = 16.dp).size(lado)
-                    .offset(y = -(subida - 16.dp) * altura)
+                angulo, tipo,
+                Modifier.padding(bottom = repouso)
+                    .offset(x = maxWidth * quadro.lado, y = -repouso * quadro.altura)
+                    .size(lado)
+                    .pointerInput(Unit) { detectTapGestures { aoSacudir() } },
+                quadro.eixo
             )
         }
         Text(
-            resultado, color = Color(0xFFFFE08A), fontSize = 36.sp,
+            resultado, color = Color(0xFFFFE08A), fontSize = 40.sp,
             fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(vertical = 24.dp)
+            modifier = Modifier.padding(vertical = 16.dp)
         )
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            Tipo.entries.forEachIndexed { i, t ->
+                Box(
+                    Modifier.size(76.dp)
+                        .border(2.dp, if (i == escolha) Color(0xFFE8B536) else Color.Transparent, CircleShape)
+                        .clip(CircleShape)
+                        .clickable(enabled = !girando) {
+                            escolha = i; angulo = 0f; quadro = Quadro(0f); resultado = t.nome
+                        }.padding(4.dp)
+                ) { Moeda(0f, t, Modifier.fillMaxSize()) }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
         Button(
             onClick = ::girar, enabled = !girando,
             colors = ButtonDefaults.buttonColors(
